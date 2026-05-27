@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>How this was built · Extractor.agent</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/static/styles.css" />
+    <style>
+      .journal { max-width: 820px; margin: 0 auto; padding: 56px 0 96px; }
+      .journal h1 { font-size: clamp(40px, 6.6vw, 76px); max-width: 22ch; }
+      .journal h2 {
+        font-family: "Instrument Serif", Georgia, serif;
+        font-weight: 400;
+        font-size: 30px;
+        letter-spacing: -0.01em;
+        color: var(--ink);
+        margin: 56px 0 14px;
+        text-transform: none;
+      }
+      .journal h3 {
+        margin: 24px 0 8px;
+        font-size: 13px;
+        font-weight: 600;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--muted);
+      }
+      .journal p { color: var(--ink-2); font-size: 16px; line-height: 1.7; margin: 0 0 14px; }
+      .journal .lede { font-size: 20px; line-height: 1.5; color: var(--ink-2); max-width: 60ch; margin: 0 0 24px; }
+      .journal ul { padding-left: 22px; margin: 0 0 18px; color: var(--ink-2); }
+      .journal li { margin: 6px 0; line-height: 1.6; }
+      .journal code {
+        font-family: "JetBrains Mono", ui-monospace, monospace;
+        font-size: 13px;
+        background: var(--code-bg);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 2px 6px;
+      }
+      .journal .meta {
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+        margin-bottom: 36px;
+      }
+      .journal .tag {
+        font-size: 12px;
+        color: var(--muted);
+        border: 1px solid var(--line-strong);
+        border-radius: 999px;
+        padding: 4px 10px;
+        background: var(--bg-elev);
+      }
+      .filemap {
+        font-family: "JetBrains Mono", ui-monospace, monospace;
+        font-size: 12.5px;
+        line-height: 1.7;
+        background: var(--code-bg);
+        border: 1px solid var(--line);
+        border-radius: var(--radius-sm);
+        padding: 16px 18px;
+        color: var(--ink-2);
+        margin: 8px 0 18px;
+        white-space: pre;
+        overflow-x: auto;
+      }
+      .step-list { counter-reset: step; padding: 0; list-style: none; margin: 8px 0 0; }
+      .step-list li {
+        counter-increment: step;
+        position: relative;
+        padding: 14px 18px 14px 56px;
+        margin: 10px 0;
+        background: var(--bg-elev);
+        border: 1px solid var(--line);
+        border-radius: var(--radius-sm);
+      }
+      .step-list li::before {
+        content: counter(step, decimal-leading-zero);
+        position: absolute;
+        left: 16px;
+        top: 14px;
+        font-family: "JetBrains Mono", ui-monospace, monospace;
+        font-size: 12px;
+        color: var(--accent);
+        font-weight: 600;
+      }
+      .step-list strong { display: block; font-weight: 600; color: var(--ink); margin-bottom: 2px; }
+      .decision { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 12px 0 24px; }
+      .decision article {
+        border: 1px solid var(--line);
+        border-radius: var(--radius-sm);
+        padding: 14px 16px;
+        background: var(--bg-elev);
+      }
+      .decision h4 { margin: 0 0 6px; font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+      .decision p { margin: 0; font-size: 14.5px; color: var(--ink-2); }
+      @media (max-width: 700px) { .decision { grid-template-columns: 1fr; } }
+      .return {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 32px;
+        color: var(--accent-ink);
+        text-decoration: none;
+        font-weight: 500;
+      }
+      .return:hover { text-decoration: underline; }
+    </style>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo-dot"></span>
+        <span class="brand-name">Extractor<span class="brand-name-em">.agent</span></span>
+      </div>
+      <div class="topbar-right">
+        <a class="topbar-link" href="/">← Back to the app</a>
+      </div>
+    </header>
+
+    <main class="shell journal">
+      <p class="eyebrow">Build journal</p>
+      <h1>How <em>this application</em> was built.</h1>
+      <div class="meta">
+        <span class="tag">FastAPI + Playwright + httpx</span>
+        <span class="tag">Vanilla JS + SVG</span>
+        <span class="tag">Multi-provider LLM</span>
+        <span class="tag">Streaming NDJSON</span>
+      </div>
+      <p class="lede">
+        This page is the running notebook of how I thought about the rewrite. It is intentionally
+        not the agent's reasoning — it is the design reasoning behind the application itself.
+      </p>
+
+      <h2>What you asked for</h2>
+      <ul>
+        <li>A modern, aesthetic <strong>light theme</strong> with a flow-diagram feel.</li>
+        <li>The flow diagram must be <strong>dynamic</strong> — it builds itself from whatever the user asks for, not a hard-coded picture.</li>
+        <li>The result should appear in the <strong>exact format requested</strong> — CSV, HTML, Excel, JSON, table — and nothing extra.</li>
+        <li>It should <strong>work on any website</strong> (PHP, JS SPA, static HTML, server-rendered) by generating site-specific code at runtime.</li>
+        <li>Multi-page reach: if you say "all 100 pages", visit all of them.</li>
+        <li>A <strong>live count of agents working in parallel</strong>.</li>
+        <li>A <strong>swappable LLM harness</strong> — GPT, Claude, Grok, DeepSeek, MiniMax, custom — robust enough that a weak model still works.</li>
+        <li>A <strong>separate page</strong> (this one) documenting how the build happened.</li>
+      </ul>
+
+      <h2>How I cut it up</h2>
+      <p>
+        The fastest way to break this was to separate <em>what the model decides</em> from <em>what the
+        browser draws</em>. The backend stays a thin orchestrator that emits a stream of small, named
+        events. The frontend never has to "know" the pipeline; it just renders whatever the stream says.
+        That made the flow diagram dynamic almost for free — nodes are added when the backend says so,
+        not because they're hard-coded in the HTML.
+      </p>
+
+      <h2>File map</h2>
+      <pre class="filemap">app/
+├── main.py                  ← FastAPI + streaming orchestrator
+├── config.py                ← settings: LLM provider, base URLs, limits
+├── models.py                ← Pydantic schemas (Request, Snapshot, Plan…)
+├── services/
+│   ├── llm_client.py        ← multi-provider client + JSON repair + retry
+│   ├── crawler.py           ← single-page + multi-page Playwright/HTTP crawl
+│   ├── agents.py            ← scouts, planner, code agent, presenter
+│   └── script_runner.py     ← sandboxed subprocess execution
+└── static/
+    ├── index.html           ← composer + dynamic flow + result card
+    ├── styles.css           ← light theme, Instrument Serif + Inter + JetBrains Mono
+    ├── app.js               ← SVG flow renderer + NDJSON stream consumer
+    └── build.html           ← this page</pre>
+
+      <h2>Decisions, with the alternative I rejected</h2>
+      <div class="decision">
+        <article>
+          <h4>Flow diagram</h4>
+          <p>SVG with <code>foreignObject</code> nodes laid out per column, edges as Bézier paths. Server emits <code>flow_node</code>/<code>flow_status</code>; client positions them.</p>
+        </article>
+        <article>
+          <h4>Rejected</h4>
+          <p>A heavyweight graph library (Cytoscape, ReactFlow). Wrong fit — the diagram is one screen, six to ten nodes, and bringing in a framework would balloon both the bundle and the styling friction.</p>
+        </article>
+      </div>
+      <div class="decision">
+        <article>
+          <h4>Streaming protocol</h4>
+          <p>NDJSON over a normal POST. Each line is <code>{ event, data }</code>. Cheap to parse, easy to extend, works with the existing token streams from DeepSeek/OpenAI/Anthropic.</p>
+        </article>
+        <article>
+          <h4>Rejected</h4>
+          <p>Server-Sent Events. Same shape, but you lose POST bodies for free, and most LLM providers already speak SSE internally — translating it into our own SSE adds nothing.</p>
+        </article>
+      </div>
+      <div class="decision">
+        <article>
+          <h4>LLM harness</h4>
+          <p>One <code>LLMClient</code> hitting OpenAI-compatible chat completions; a dedicated branch for Anthropic's <code>/messages</code>. JSON output is parsed with a layered repair: fenced blocks → outermost <code>{…}</code> → trailing-comma fix → retry with a stricter system message.</p>
+        </article>
+        <article>
+          <h4>Rejected</h4>
+          <p>One adapter per vendor. The chat-completions surface is good enough as a lowest common denominator; Anthropic is the only one that genuinely needs its own path.</p>
+        </article>
+      </div>
+      <div class="decision">
+        <article>
+          <h4>Output formatting</h4>
+          <p>Format is inferred from the goal ("as CSV", "html table"), the planner can override, and the renderer adapts: table view + download buttons for CSV / JSON / HTML / Markdown depending on what was asked.</p>
+        </article>
+        <article>
+          <h4>Rejected</h4>
+          <p>A separate format selector dropdown. The user asked for plain-language input — adding a control would contradict that.</p>
+        </article>
+      </div>
+      <div class="decision">
+        <article>
+          <h4>Multi-page crawl</h4>
+          <p>The primary page goes through Playwright (full rendering + network capture). Same-domain follow-ups go through plain <code>httpx</code> with bounded concurrency. They land in <code>snapshot.crawled_pages</code> so the generated script can loop over them.</p>
+        </article>
+        <article>
+          <h4>Rejected</h4>
+          <p>Spinning up Playwright per follow-up page. Honest to the goal, but ~20× slower for the common case. A user who needs full rendering on every page can crank the concurrency setting.</p>
+        </article>
+      </div>
+
+      <h2>What I implemented, in order</h2>
+      <ol class="step-list">
+        <li>
+          <strong>Replaced the old hero with a calmer composer.</strong>
+          One URL field, one natural-language goal, a max-pages number, two toggles, and a provider/model row that is hidden until you actually need it.
+        </li>
+        <li>
+          <strong>Replaced the static four-step timeline with a dynamic SVG flow.</strong>
+          The diagram is empty until the run starts. As events arrive, nodes appear with their kind, label, and live status (<code>pending</code> / <code>active</code> / <code>done</code> / <code>error</code>). Edges animate when at least one endpoint is active.
+        </li>
+        <li>
+          <strong>Added the parallel-agents counter.</strong>
+          It is just the count of <code>status === "active"</code> nodes — but exposing it on the card header makes the four-scout fan-out visible at a glance.
+        </li>
+        <li>
+          <strong>Built the multi-provider LLM harness.</strong>
+          <code>LLMConfig.merge(base, override)</code> means the request can pick a provider, model, key, and base URL per call. JSON parsing has a four-step repair chain so weak models that wrap output in prose still produce a plan.
+        </li>
+        <li>
+          <strong>Taught the crawler to walk multiple pages.</strong>
+          <code>StructureAgent.crawl()</code> follows same-domain links up to the user's cap, respecting <code>crawl_max_concurrency</code>. The crawler emits per-page events so the orchestrator can narrate progress through the flow nodes.
+        </li>
+        <li>
+          <strong>Made the result panel adaptive.</strong>
+          The code agent's JSON is detected as <em>table-shaped</em>, <em>HTML</em>, <em>markdown</em>, or generic JSON; the renderer picks the matching view and offers downloads (<code>.csv</code>, <code>.json</code>, <code>.html</code>) that fit what the user asked for.
+        </li>
+        <li>
+          <strong>Cut the reasoning panel.</strong>
+          The first draft narrated each agent thought. You said you only wanted my reasoning, not the agents' — so the panel is gone and this page replaces it.
+        </li>
+      </ol>
+
+      <h2>What it deliberately does not do</h2>
+      <ul>
+        <li>It will not bypass logins or CAPTCHA walls. If the page needs a session, you supply it.</li>
+        <li>It will not download private server-side source (PHP, JSP, etc). It uses everything the browser can see — including PHP form actions, hidden fields, and visible API calls — to reconstruct what you need.</li>
+        <li>The generated Python is run in a subprocess with a wall-clock timeout, but it is not a true sandbox. Review code before running against anything sensitive.</li>
+      </ul>
+
+      <a class="return" href="/">← Open the app</a>
+    </main>
+  </body>
+</html>

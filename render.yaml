@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: web-extractor-agent
+    env: docker
+    plan: starter
+    autoDeploy: true
+    healthCheckPath: /api/health
+    envVars:
+      - key: LLM_PROVIDER
+        value: deepseek
+      - key: LLM_MODEL
+        value: deepseek-chat
+      - key: REQUEST_TIMEOUT_SECONDS
+        value: "90"
+      - key: SCRIPT_TIMEOUT_SECONDS
+        value: "60"
+      - key: MAX_HTML_CHARS
+        value: "350000"
+      - key: MAX_TEXT_CHARS
+        value: "18000"

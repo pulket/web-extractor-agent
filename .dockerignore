@@ -1,0 +1,8 @@
+.DS_Store
+.env
+.git/
+.venv/
+__pycache__/
+*.pyc
+runs/
+

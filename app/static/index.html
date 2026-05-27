@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Open Extractor Agent</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo-dot"></span>
+        <span class="brand-name">Extractor<span class="brand-name-em">.agent</span></span>
+      </div>
+      <div class="topbar-right">
+        <a class="topbar-link" href="/build" target="_blank" rel="noopener">How this was built →</a>
+        <div class="status" id="status">Checking backend…</div>
+      </div>
+    </header>
+
+    <main class="shell">
+      <section class="hero">
+        <p class="eyebrow">Universal web data agent</p>
+        <h1>
+          Describe the data. <em>Watch the agents think</em> their way to it.
+        </h1>
+        <p class="subhead">
+          Point at any public URL, say what you want in plain words, and a live flow of agents will inspect,
+          plan, write code, and deliver the result in the format you asked for.
+        </p>
+      </section>
+
+      <section class="composer">
+        <form id="extractor-form" class="composer-form">
+          <div class="field-row">
+            <label class="field field-url">
+              <span class="field-label">URL</span>
+              <input id="url" type="url" required placeholder="https://example.com" autocomplete="off" />
+            </label>
+            <label class="field field-pages">
+              <span class="field-label">Max pages</span>
+              <input id="max-pages" type="number" min="1" max="500" value="1" />
+            </label>
+          </div>
+
+          <label class="field">
+            <span class="field-label">What do you want?</span>
+            <textarea
+              id="goal"
+              required
+              rows="3"
+              placeholder="e.g. extract every product name, price, rating and detail link from all pages, return as a CSV"
+            ></textarea>
+          </label>
+
+          <div class="model-row">
+            <label class="field">
+              <span class="field-label">Provider</span>
+              <select id="provider">
+                <option value="default">Server default</option>
+                <option value="openai">OpenAI (GPT)</option>
+                <option value="anthropic">Anthropic (Claude)</option>
+                <option value="deepseek">DeepSeek</option>
+                <option value="xai">xAI (Grok)</option>
+                <option value="minimax">MiniMax</option>
+                <option value="openrouter">OpenRouter</option>
+                <option value="custom">Custom (OpenAI-compatible)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label">Model</span>
+              <input id="model" type="text" placeholder="auto" autocomplete="off" />
+            </label>
+            <label class="field">
+              <span class="field-label">API key</span>
+              <input id="api-key" type="password" placeholder="leave blank to use server key" autocomplete="off" />
+            </label>
+            <label class="field" id="base-url-field" hidden>
+              <span class="field-label">Base URL</span>
+              <input id="base-url" type="url" placeholder="https://…" autocomplete="off" />
+            </label>
+          </div>
+
+          <div class="composer-actions">
+            <div class="toggles">
+              <label class="toggle">
+                <input id="use-browser" type="checkbox" checked />
+                <span>Render with browser</span>
+              </label>
+              <label class="toggle">
+                <input id="run-code" type="checkbox" checked />
+                <span>Execute the script</span>
+              </label>
+            </div>
+            <button id="submit" type="submit" class="primary">
+              <span>Run agents</span>
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <section class="stage">
+        <div class="card flow-card">
+          <header class="card-head card-head-row">
+            <div>
+              <h2>Live flow</h2>
+              <span class="card-sub" id="flow-sub">Idle — submit a task to build the diagram.</span>
+            </div>
+            <div class="parallel-counter" id="parallel-counter" title="Agents running in parallel">
+              <span class="dot"></span>
+              <span class="count" id="parallel-count">0</span>
+              <span class="label">parallel</span>
+            </div>
+          </header>
+          <div class="flow-canvas" id="flow-canvas">
+            <svg id="flow-svg" preserveAspectRatio="xMinYMin meet"></svg>
+            <div class="flow-empty" id="flow-empty">
+              <p>The flow diagram is dynamic. It draws itself as the agents work.</p>
+            </div>
+          </div>
+        </div>
+
+      </section>
+
+      <section class="card output-card" id="output-card" hidden>
+        <header class="card-head card-head-row">
+          <div>
+            <h2>Result</h2>
+            <span class="card-sub" id="output-sub"></span>
+          </div>
+          <div class="output-actions" id="output-actions"></div>
+        </header>
+        <div class="output-body" id="output-body"></div>
+      </section>
+
+      <section class="card answer-card" id="answer-card" hidden>
+        <header class="card-head"><h2>Summary</h2></header>
+        <div class="answer" id="answer"></div>
+      </section>
+
+      <details class="card details-card">
+        <summary>
+          <h2>Inspector</h2>
+          <span class="card-sub">Plan, generated code, scout reports, and raw trace.</span>
+        </summary>
+        <div class="details-grid">
+          <article>
+            <h3>Plan</h3>
+            <pre id="plan" class="mono">{}</pre>
+          </article>
+          <article>
+            <h3>Generated code</h3>
+            <pre id="code" class="mono"># generated script will appear here</pre>
+          </article>
+          <article>
+            <h3>Parallel scouts</h3>
+            <pre id="agents" class="mono">{}</pre>
+          </article>
+          <article>
+            <h3>Raw trace</h3>
+            <pre id="trace" class="mono">No run yet.</pre>
+          </article>
+        </div>
+      </details>
+    </main>
+
+    <script src="/static/app.js"></script>
+  </body>
+</html>
