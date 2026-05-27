@@ -10,7 +10,7 @@
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="/static/styles.css" />
+    <link rel="stylesheet" href="/static/styles.css?v=frontpage-20260527" />
   </head>
   <body>
     <header class="topbar">
@@ -19,43 +19,61 @@
         <span class="brand-name">Extractor<span class="brand-name-em">.agent</span></span>
       </div>
       <div class="topbar-right">
-        <a class="topbar-link" href="/build" target="_blank" rel="noopener">How this was built →</a>
+        <a class="topbar-link" href="/build" target="_blank" rel="noopener">Build notes →</a>
         <div class="status" id="status">Checking backend…</div>
       </div>
     </header>
 
     <main class="shell">
       <section class="hero">
-        <p class="eyebrow">Universal web data agent</p>
-        <h1>
-          Describe the data. <em>Watch the agents think</em> their way to it.
-        </h1>
-        <p class="subhead">
-          Point at any public URL, say what you want in plain words, and a live flow of agents will inspect,
-          plan, write code, and deliver the result in the format you asked for.
-        </p>
+        <div class="hero-grid">
+          <div class="hero-copy">
+            <p class="eyebrow">Open-source extraction workbench</p>
+            <h1>
+              Turn a public website into clean data.
+            </h1>
+            <p class="subhead">
+              Give it a URL and a plain-language target. It renders the page, handles safe search/filter steps,
+              captures DOM and network evidence, writes a scraper, runs it, and returns the result.
+            </p>
+          </div>
+          <aside class="hero-ledger" aria-label="System scope">
+            <div>
+              <span class="ledger-label">Handles</span>
+              <p>HTML, JavaScript pages, PHP-rendered pages, search forms, XHR/fetch calls, tables, product cards.</p>
+            </div>
+            <div>
+              <span class="ledger-label">Stops at</span>
+              <p>CAPTCHA, login-only data, paywalls, checkout flows, private server source.</p>
+            </div>
+            <div>
+              <span class="ledger-label">Output</span>
+              <p>JSON, table, CSV-style rows, HTML, Markdown, plus the generated Python script.</p>
+            </div>
+          </aside>
+        </div>
       </section>
 
       <section class="composer">
         <form id="extractor-form" class="composer-form">
           <div class="field-row">
             <label class="field field-url">
-              <span class="field-label">URL</span>
+              <span class="field-label">Target URL</span>
               <input id="url" type="url" required placeholder="https://example.com" autocomplete="off" />
             </label>
             <label class="field field-pages">
-              <span class="field-label">Max pages</span>
+              <span class="field-label">Pages to inspect</span>
               <input id="max-pages" type="number" min="1" max="500" value="1" />
             </label>
           </div>
 
           <label class="field">
-            <span class="field-label">What do you want?</span>
+            <span class="field-label">Extraction brief</span>
             <textarea
               id="goal"
               required
               rows="3"
-              placeholder="e.g. extract every product name, price, rating and detail link from all pages, return as a CSV"
+              placeholder="Example: search for wireless headphones, then extract product name, price, rating and detail link as a table"
             ></textarea>
           </label>
 
@@ -99,11 +117,11 @@
               </label>
               <label class="toggle">
                 <input id="autonomous" type="checkbox" checked />
-                <span>Autonomous UI search</span>
+                <span>Interact with search/filter UI</span>
               </label>
             </div>
             <button id="submit" type="submit" class="primary">
-              <span>Run agents</span>
+              <span>Extract data</span>
               <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
           </div>
@@ -114,8 +132,8 @@
         <div class="card flow-card">
           <header class="card-head card-head-row">
             <div>
-              <h2>Live flow</h2>
-              <span class="card-sub" id="flow-sub">Idle — submit a task to build the diagram.</span>
+              <h2>Run map</h2>
+              <span class="card-sub" id="flow-sub">Idle — start an extraction to see each stage.</span>
             </div>
             <div class="parallel-counter" id="parallel-counter" title="Agents running in parallel">
               <span class="dot"></span>
@@ -126,7 +144,7 @@
           <div class="flow-canvas" id="flow-canvas">
             <svg id="flow-svg" preserveAspectRatio="xMinYMin meet"></svg>
             <div class="flow-empty" id="flow-empty">
-              <p>The flow diagram is dynamic. It draws itself as the agents work.</p>
+              <p>Runs appear here: crawl, interaction, scouts, planning, code, execution, evaluation.</p>
             </div>
           </div>
         </div>
@@ -175,6 +193,6 @@
       </details>
     </main>
 
-    <script src="/static/app.js"></script>
+    <script src="/static/app.js?v=frontpage-20260527"></script>
   </body>
 </html>

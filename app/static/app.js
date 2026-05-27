@@ -516,7 +516,7 @@ form.addEventListener("submit", async (event) => {
     flowSub.textContent = `Error: ${error.message}`;
   } finally {
     submit.disabled = false;
-    submit.querySelector("span").textContent = "Run agents";
+    submit.querySelector("span").textContent = "Extract data";
   }
 });
 
