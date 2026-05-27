@@ -31,6 +31,8 @@ class Settings(BaseSettings):
 
     crawl_max_pages: int = Field(default=50, alias="CRAWL_MAX_PAGES")
     crawl_max_concurrency: int = Field(default=4, alias="CRAWL_MAX_CONCURRENCY")
+    max_interaction_steps: int = Field(default=8, alias="MAX_INTERACTION_STEPS")
+    script_repair_attempts: int = Field(default=2, alias="SCRIPT_REPAIR_ATTEMPTS")
 
 
 @lru_cache

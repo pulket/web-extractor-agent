@@ -42,6 +42,7 @@ function saveConfig() {
     max_pages: $("#max-pages").value,
     use_browser: $("#use-browser").checked,
     run_code: $("#run-code").checked,
+    autonomous: $("#autonomous").checked,
   };
   try { localStorage.setItem(LS_KEY, JSON.stringify(cfg)); } catch {}
 }
@@ -56,6 +57,7 @@ function loadConfig() {
     if (cfg.max_pages) $("#max-pages").value = cfg.max_pages;
     if (typeof cfg.use_browser === "boolean") $("#use-browser").checked = cfg.use_browser;
     if (typeof cfg.run_code === "boolean") $("#run-code").checked = cfg.run_code;
+    if (typeof cfg.autonomous === "boolean") $("#autonomous").checked = cfg.autonomous;
   } catch {}
 }
 
@@ -68,7 +70,7 @@ providerSel.addEventListener("change", () => { updateBaseUrlVisibility(); saveCo
 [modelInput, baseUrlInput, $("#url"), $("#goal"), $("#max-pages")].forEach((el) =>
   el.addEventListener("input", saveConfig)
 );
-[$("#use-browser"), $("#run-code")].forEach((el) => el.addEventListener("change", saveConfig));
+[$("#use-browser"), $("#run-code"), $("#autonomous")].forEach((el) => el.addEventListener("change", saveConfig));
 
 // ---------------- Health ----------------
 async function refreshHealth() {
@@ -388,6 +390,16 @@ function handleStreamEvent({ event, data }) {
     case "sub_agents":
       agentsEl.textContent = JSON.stringify(data, null, 2);
       break;
+    case "goal_memory":
+      appendTrace(`[goal] ${data.goal || ""}`);
+      appendTrace(`[goal] success=${(data.success_criteria || []).join(" | ")}`);
+      break;
+    case "interaction_plan":
+      appendTrace(`[interaction-plan] needs=${data.needs_interaction} actions=${(data.actions || []).length} query="${data.search_query || ""}"`);
+      break;
+    case "evaluation":
+      appendTrace(`[evaluation] passed=${data.passed} score=${data.score} next="${data.next_fix || ""}"`);
+      break;
     case "plan":
       planEl.textContent = JSON.stringify(data, null, 2);
       break;
@@ -489,6 +501,8 @@ form.addEventListener("submit", async (event) => {
     max_pages: Math.max(1, parseInt($("#max-pages").value, 10) || 1),
     use_browser: $("#use-browser").checked,
     run_generated_code: $("#run-code").checked,
+    autonomous: $("#autonomous").checked,
+    max_interaction_steps: 8,
     provider: providerSel.value,
     model: modelInput.value.trim(),
     api_key: apiKeyInput.value.trim(),

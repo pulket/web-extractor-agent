@@ -76,6 +76,7 @@ def build_safe_fallback_script(goal: str) -> str:
 import re
 import sys
 from bs4 import BeautifulSoup
+from urllib.parse import urljoin
 
 snapshot_path = sys.argv[1]
 output_path = sys.argv[2]
@@ -105,9 +106,38 @@ for table in soup.select("table")[:5]:
     if rows:
         tables.append(rows)
 
+items = []
+price_re = re.compile(r"([$₹€£]\\s?\\d[\\d,.]*(?:\\.\\d+)?|\\d[\\d,.]*\\s?(?:USD|INR|EUR|GBP|AED|SAR))", re.I)
+card_selectors = [
+    "article", "li", "tr", ".product", ".product-card", ".product-item", ".item",
+    ".card", ".result", ".listing", "[class*=product]", "[class*=result]", "[class*=listing]"
+]
+seen_cards = set()
+for card in soup.select(", ".join(card_selectors))[:80]:
+    text = re.sub(r"\\s+", " ", card.get_text(" ", strip=True))
+    if len(text) < 3:
+        continue
+    sig = text[:180]
+    if sig in seen_cards:
+        continue
+    seen_cards.add(sig)
+    heading = card.select_one("h1, h2, h3, [class*=title], [class*=name], a")
+    name = re.sub(r"\\s+", " ", heading.get_text(" ", strip=True)) if heading else text[:120]
+    price_match = price_re.search(text)
+    link_tag = card.select_one("a[href]")
+    item = {{
+        "name": name[:180],
+        "price": price_match.group(0) if price_match else "",
+        "link": urljoin(snapshot.get("final_url") or snapshot.get("requested_url") or "", link_tag.get("href")) if link_tag else "",
+        "text": text[:500],
+    }}
+    if item["name"] or item["price"] or item["link"]:
+        items.append(item)
+
 result = {{
     "goal": goal,
     "title": title,
+    "items": items[:80],
     "headings": headings[:40],
     "links": links[:40],
     "discovered_apis": apis[:40],

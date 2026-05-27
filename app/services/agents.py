@@ -3,7 +3,7 @@ import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from app.models import ExtractionPlan, GeneratedScript, ScriptRunResult, SiteSnapshot
+from app.models import ExtractionPlan, GeneratedScript, InteractionPlan, InteractionStep, ScriptRunResult, SiteSnapshot
 from app.services.llm_client import LLMClient
 from app.services.script_runner import build_safe_fallback_script
 
@@ -36,6 +36,108 @@ def detect_page_intent(goal: str) -> Optional[int]:
     if any(p in g for p in ["all pages", "every page", "all the pages", "whole site", "entire site"]):
         return 50
     return None
+
+
+def build_goal_memory(
+    goal: str,
+    snapshot: SiteSnapshot,
+    *,
+    output_format: str = "auto",
+    max_pages: int = 1,
+) -> Dict[str, Any]:
+    """Create a compact mission brief that every later agent receives."""
+    query = infer_search_query(goal)
+    likely_interaction = goal_likely_needs_interaction(goal, snapshot)
+    fields = []
+    goal_lower = goal.lower()
+    for candidate in [
+        "name",
+        "title",
+        "price",
+        "rating",
+        "reviews",
+        "availability",
+        "stock",
+        "image",
+        "url",
+        "link",
+        "description",
+        "sku",
+        "category",
+        "date",
+        "author",
+        "email",
+        "phone",
+        "address",
+    ]:
+        if candidate in goal_lower:
+            fields.append(candidate)
+
+    success_criteria = [
+        "Return final extracted data, not only generated code.",
+        "Use rendered DOM, visible network calls, forms, and crawled pages as evidence.",
+        "If the target data is behind search/filter UI, interact with the page first and scrape the post-interaction state.",
+        "If extraction fails, return a concrete reason plus attempted selectors/endpoints.",
+    ]
+    if output_format and output_format != "auto":
+        success_criteria.append(f"Prefer output format: {output_format}.")
+    if max_pages > 1:
+        success_criteria.append(f"Respect the crawl budget of up to {max_pages} pages unless the site blocks it.")
+
+    return {
+        "goal": goal,
+        "target_site": snapshot.final_url or snapshot.requested_url,
+        "requested_output_format": output_format,
+        "max_pages": max_pages,
+        "query": query,
+        "field_hints": fields,
+        "likely_needs_interaction": likely_interaction,
+        "constraints": [
+            "Only public/crawlable content is in scope.",
+            "Do not bypass login, CAPTCHA, paywalls, or bot protections.",
+            "Do not perform destructive, payment, account, cart, checkout, or admin actions.",
+        ],
+        "success_criteria": success_criteria,
+        "progress": ["Initial goal memory created."],
+    }
+
+
+def infer_search_query(goal: str) -> str:
+    quoted = re.findall(r"['\"]([^'\"]{2,80})['\"]", goal)
+    if quoted:
+        return quoted[0].strip()
+    patterns = [
+        r"\bsearch(?:\s+for)?\s+(.+?)(?:\s+(?:and|then|from|on|in|with|return|extract|scrape)\b|$)",
+        r"\bfind\s+(.+?)(?:\s+(?:and|then|from|on|in|with|return|extract|scrape)\b|$)",
+        r"\blook\s+for\s+(.+?)(?:\s+(?:and|then|from|on|in|with|return|extract|scrape)\b|$)",
+        r"\bquery\s+(.+?)(?:\s+(?:and|then|from|on|in|with|return|extract|scrape)\b|$)",
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, goal, re.I)
+        if not match:
+            continue
+        query = re.sub(
+            r"\b(extract|scrape|get|all|every|the|products?|items?|results?|data|details?|list|table|csv|json)\b",
+            " ",
+            match.group(1),
+            flags=re.I,
+        )
+        query = re.sub(r"\s+", " ", query).strip(" .,:;-")
+        if 2 <= len(query) <= 80:
+            return query
+    return ""
+
+
+def goal_likely_needs_interaction(goal: str, snapshot: SiteSnapshot) -> bool:
+    g = goal.lower()
+    if any(word in g for word in ["search", "find", "filter", "sort", "click", "select", "type", "enter", "query"]):
+        return True
+    html_lower = (snapshot.html or "").lower()
+    if any(marker in html_lower for marker in ["type=\"search\"", "aria-label=\"search", "placeholder=\"search"]):
+        return True
+    if any("search" in form.action.lower() or any("search" in f.lower() or f.lower() in {"q", "s"} for f in form.fields) for form in snapshot.forms):
+        return True
+    return False
 
 
 CONTEXT_HTML_LIMIT = 14000
@@ -193,6 +295,56 @@ def _extract_api_context(snapshot: SiteSnapshot) -> Dict[str, Any]:
     }
 
 
+def _extract_interaction_context(snapshot: SiteSnapshot) -> Dict[str, Any]:
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(snapshot.html or "", "html.parser")
+    controls = []
+    selector_query = (
+        "input, textarea, select, button, a[href], [role=button], [aria-label], "
+        "[class*=search], [id*=search], [class*=filter], [id*=filter]"
+    )
+    seen: set[str] = set()
+    for tag in soup.select(selector_query)[:160]:
+        text = _compact_text(tag.get_text(" ", strip=True), 180)
+        attrs = {}
+        for key in ["id", "class", "name", "type", "placeholder", "aria-label", "title", "role", "href", "value"]:
+            val = tag.get(key)
+            if not val:
+                continue
+            if isinstance(val, list):
+                val = " ".join(str(v) for v in val[:6])
+            attrs[key] = str(val)[:220]
+        signature = f"{tag.name}:{attrs}:{text}"
+        if signature in seen:
+            continue
+        seen.add(signature)
+        selector = _selector_for_tag(tag)
+        score = 0
+        haystack = f"{selector} {text} {' '.join(attrs.values())}".lower()
+        for word in ["search", "find", "query", "filter", "submit", "go"]:
+            if word in haystack:
+                score += 3
+        if tag.name in {"input", "textarea", "select", "button"}:
+            score += 1
+        controls.append(
+            {
+                "selector_hint": selector,
+                "tag": tag.name,
+                "text": text,
+                "attrs": attrs,
+                "score": score,
+                "html_sample": str(tag)[:700],
+            }
+        )
+    controls.sort(key=lambda x: x["score"], reverse=True)
+    return {
+        "interactive_controls": controls[:40],
+        "forms": [item.model_dump() for item in snapshot.forms[:20]],
+        "has_search_like_control": any(c["score"] >= 3 for c in controls),
+    }
+
+
 class ParallelDiscoveryAgent:
     """Runs 4 lightweight scouts in parallel.
 
@@ -297,6 +449,57 @@ class ParallelDiscoveryAgent:
         if len(snapshot.html) >= 300000:
             risks.append("HTML snapshot is large and may be truncated.")
         return {"risks": risks, "notes": snapshot.notes}
+
+
+class InteractionPlannerAgent:
+    def __init__(self, llm: LLMClient):
+        self.llm = llm
+
+    async def plan(
+        self,
+        snapshot: SiteSnapshot,
+        goal: str,
+        goal_memory: Dict[str, Any],
+        *,
+        max_steps: int = 8,
+    ) -> InteractionPlan:
+        if not self.llm.configured:
+            return _fallback_interaction_plan(snapshot, goal, goal_memory, max_steps=max_steps)
+        try:
+            raw = await self.llm.chat_json(build_interaction_messages(snapshot, goal, goal_memory, max_steps), max_tokens=1800)
+            return _coerce_interaction_plan(raw, goal, max_steps=max_steps)
+        except Exception as exc:
+            plan = _fallback_interaction_plan(snapshot, goal, goal_memory, max_steps=max_steps)
+            plan.reason = f"Interaction planner LLM failed; using fallback: {type(exc).__name__}: {exc}"
+            return plan
+
+
+class EvaluationAgent:
+    def __init__(self, llm: LLMClient):
+        self.llm = llm
+
+    async def evaluate(
+        self,
+        snapshot: SiteSnapshot,
+        goal: str,
+        plan: ExtractionPlan,
+        run: ScriptRunResult,
+    ) -> Dict[str, Any]:
+        fallback = _heuristic_evaluation(run)
+        if not self.llm.configured:
+            return fallback
+        try:
+            raw = await self.llm.chat_json(build_evaluation_messages(snapshot, goal, plan, run), max_tokens=900)
+            return {
+                "passed": bool(raw.get("passed")),
+                "score": float(raw.get("score") or 0),
+                "missing": _as_str_list(raw.get("missing")),
+                "problems": _as_str_list(raw.get("problems")),
+                "next_fix": str(raw.get("next_fix") or ""),
+            }
+        except Exception as exc:
+            fallback["problems"].append(f"Evaluator LLM failed: {type(exc).__name__}: {exc}")
+            return fallback
 
 
 def _scout_summary(name: str, result: Dict[str, Any]) -> str:
@@ -429,6 +632,7 @@ def _snapshot_brief(snapshot: SiteSnapshot) -> Dict[str, Any]:
         "notes": snapshot.notes,
         "dom_context": _extract_dom_context(snapshot, ""),
         "api_context": _extract_api_context(snapshot),
+        "interaction_context": _extract_interaction_context(snapshot),
         "crawled_page_summaries": [
             {
                 "url": p.url,
@@ -442,7 +646,52 @@ def _snapshot_brief(snapshot: SiteSnapshot) -> Dict[str, Any]:
             for p in snapshot.crawled_pages[:30]
         ],
         "crawled_page_count": len(snapshot.crawled_pages),
+        "goal_memory": snapshot.goal_memory,
+        "interaction_plan": snapshot.interaction_plan.model_dump() if snapshot.interaction_plan else None,
+        "interaction_trace": [item.model_dump() for item in snapshot.interaction_trace[:20]],
     }
+
+
+def build_interaction_messages(
+    snapshot: SiteSnapshot,
+    goal: str,
+    goal_memory: Dict[str, Any],
+    max_steps: int,
+) -> List[Dict[str, str]]:
+    return [
+        {
+            "role": "system",
+            "content": (
+                "You are the browser-interaction planner for a web extraction agent. "
+                "Your job is to decide whether the page must be interacted with before data extraction. "
+                "Use only this safe action DSL: search, click, fill, press, select, scroll, wait, snapshot. "
+                "Never plan login, CAPTCHA bypass, payment, cart, checkout, account, admin, destructive, or write actions. "
+                "Prefer one high-level search action when a search query is available because the executor can find search inputs/buttons. "
+                "Respond only as valid JSON with keys: needs_interaction (boolean), confidence (0-1), search_query (string), "
+                "expected_result (string), reason (string), actions (array). Each action object has keys: "
+                "action, selector, role, text, value, key, wait_ms, reason. Keep actions short and robust."
+            ),
+        },
+        {
+            "role": "user",
+            "content": json.dumps(
+                {
+                    "goal_memory": goal_memory,
+                    "user_goal": goal,
+                    "max_steps": max_steps,
+                    "site": {
+                        "url": snapshot.final_url,
+                        "title": snapshot.title,
+                        "text_sample": snapshot.text_sample[:2500],
+                    },
+                    "interaction_context": _extract_interaction_context(snapshot),
+                    "forms": [item.model_dump() for item in snapshot.forms[:20]],
+                    "api_context": _extract_api_context(snapshot),
+                },
+                ensure_ascii=False,
+            ),
+        },
+    ]
 
 
 def build_plan_messages(snapshot: SiteSnapshot, goal: str, sub_agent_report: Dict[str, Any]) -> List[Dict[str, str]]:
@@ -465,6 +714,7 @@ def build_plan_messages(snapshot: SiteSnapshot, goal: str, sub_agent_report: Dic
                     "user_goal": goal,
                     "site_snapshot": {**_snapshot_brief(snapshot), "dom_context": _extract_dom_context(snapshot, goal)},
                     "parallel_sub_agent_report": sub_agent_report,
+                    "goal_memory": snapshot.goal_memory,
                     "requested_output_format_hint": detect_output_format(goal),
                     "requested_page_intent": detect_page_intent(goal),
                 },
@@ -488,10 +738,12 @@ def build_code_messages(
                 "language ('python'), code (string), explanation (string). No prose, no code fences. "
                 "The Python script must accept argv[1]=snapshot.json and argv[2]=output.json. "
                 "snapshot.json contains: html, text_sample, links, forms, scripts, network_calls, discovered_apis, "
-                "technology_hints, crawled_pages (list of {url, title, html, text_sample, status, error}). "
+                "technology_hints, crawled_pages (list of {url, title, html, text_sample, status, error}), "
+                "goal_memory, interaction_plan, and interaction_trace. "
                 "Iterate snapshot['crawled_pages'] in addition to the primary html when present so multi-page goals work. "
-                "Allowed libraries: json, re, csv, io, html, bs4 (BeautifulSoup), httpx, urllib.parse, datetime, math, collections. "
+                "Allowed libraries: sys, json, re, csv, io, html, time, bs4 (BeautifulSoup), httpx, urllib.parse, datetime, math, collections, playwright.sync_api. "
                 "Allowed network behavior: safe GET/POST requests only to same-origin URLs or API endpoints explicitly present in snapshot.json; preserve hidden form fields and query params when needed. "
+                "If interaction_plan is present, prefer parsing the post-interaction snapshot first; if that is insufficient, you may replay safe search/fill/click/press/scroll actions with Playwright. "
                 "Forbidden: subprocess, os.system, shell=True, eval, exec, infinite loops, destructive writes, login bypass, CAPTCHA bypass, account changes. "
                 "Prefer exact selectors from dom_context.candidate_elements and exact JSON paths from api_context.ranked_network_calls. "
                 "If extraction cannot work, still write output.json with keys error, reason, evidence, and attempted_selectors_or_endpoints. "
@@ -508,6 +760,7 @@ def build_code_messages(
                     "user_goal": goal,
                     "plan": plan.model_dump(),
                     "parallel_sub_agent_report": sub_agent_report,
+                    "goal_memory": snapshot.goal_memory,
                     "site_snapshot": {**_snapshot_brief(snapshot), "dom_context": _extract_dom_context(snapshot, goal)},
                 },
                 ensure_ascii=False,
@@ -543,6 +796,7 @@ def build_repair_messages(
                     "user_goal": goal,
                     "plan": plan.model_dump(),
                     "parallel_sub_agent_report": sub_agent_report,
+                    "goal_memory": snapshot.goal_memory,
                     "site_snapshot": {**_snapshot_brief(snapshot), "dom_context": _extract_dom_context(snapshot, goal)},
                     "previous_script": script.model_dump(),
                     "failed_run": run.model_dump(),
@@ -574,6 +828,9 @@ def build_presenter_messages(
                     "goal": goal,
                     "site": snapshot.final_url,
                     "technology_hints": snapshot.technology_hints,
+                    "goal_memory": snapshot.goal_memory,
+                    "interaction_plan": snapshot.interaction_plan.model_dump() if snapshot.interaction_plan else None,
+                    "interaction_trace": [item.model_dump() for item in snapshot.interaction_trace[:20]],
                     "plan": plan.model_dump(),
                     "run": run.model_dump(),
                     "crawled_page_count": len(snapshot.crawled_pages),
@@ -582,6 +839,134 @@ def build_presenter_messages(
             ),
         },
     ]
+
+
+def build_evaluation_messages(
+    snapshot: SiteSnapshot,
+    goal: str,
+    plan: ExtractionPlan,
+    run: ScriptRunResult,
+) -> List[Dict[str, str]]:
+    return [
+        {
+            "role": "system",
+            "content": (
+                "You are the extraction evaluator. Decide whether the run satisfies the user's goal. "
+                "Respond only with valid JSON: passed (boolean), score (0-1), missing (array), problems (array), next_fix (string). "
+                "Pass only when the output contains real extracted data or a clearly justified failure reason with evidence."
+            ),
+        },
+        {
+            "role": "user",
+            "content": json.dumps(
+                {
+                    "goal": goal,
+                    "goal_memory": snapshot.goal_memory,
+                    "plan": plan.model_dump(),
+                    "interaction_plan": snapshot.interaction_plan.model_dump() if snapshot.interaction_plan else None,
+                    "interaction_trace": [item.model_dump() for item in snapshot.interaction_trace[:20]],
+                    "run": run.model_dump(),
+                },
+                ensure_ascii=False,
+            ),
+        },
+    ]
+
+
+def _coerce_interaction_plan(raw: Dict[str, Any], goal: str, *, max_steps: int = 8) -> InteractionPlan:
+    actions = []
+    for item in raw.get("actions") or []:
+        if not isinstance(item, dict):
+            continue
+        action = str(item.get("action") or "").lower().strip()
+        if action not in {"search", "click", "fill", "press", "select", "scroll", "wait", "snapshot"}:
+            continue
+        actions.append(
+            InteractionStep(
+                action=action,
+                selector=str(item.get("selector") or ""),
+                role=str(item.get("role") or ""),
+                text=str(item.get("text") or ""),
+                value=str(item.get("value") or ""),
+                key=str(item.get("key") or ""),
+                wait_ms=int(item.get("wait_ms") or 0),
+                reason=str(item.get("reason") or ""),
+            )
+        )
+        if len(actions) >= max_steps:
+            break
+    search_query = str(raw.get("search_query") or infer_search_query(goal) or "")
+    return InteractionPlan(
+        needs_interaction=bool(raw.get("needs_interaction")) and bool(actions),
+        confidence=float(raw.get("confidence") or 0),
+        search_query=search_query,
+        expected_result=str(raw.get("expected_result") or ""),
+        actions=actions,
+        reason=str(raw.get("reason") or ""),
+    )
+
+
+def _fallback_interaction_plan(
+    snapshot: SiteSnapshot,
+    goal: str,
+    goal_memory: Dict[str, Any],
+    *,
+    max_steps: int = 8,
+) -> InteractionPlan:
+    query = str(goal_memory.get("query") or infer_search_query(goal) or "")
+    needs = goal_likely_needs_interaction(goal, snapshot)
+    actions: List[InteractionStep] = []
+    if needs and query:
+        actions = [
+            InteractionStep(
+                action="search",
+                value=query,
+                reason="Fallback autonomous search from the user's goal.",
+            ),
+            InteractionStep(action="wait", wait_ms=1200, reason="Wait for search results/network calls."),
+            InteractionStep(action="scroll", value="900", wait_ms=800, reason="Trigger lazy-loaded results if present."),
+            InteractionStep(action="snapshot", reason="Capture post-search DOM and network calls."),
+        ][:max_steps]
+    return InteractionPlan(
+        needs_interaction=bool(actions),
+        confidence=0.55 if actions else 0.0,
+        search_query=query,
+        expected_result="Search results or filtered content visible in the rendered page.",
+        actions=actions,
+        reason="Deterministic fallback based on search/filter cues.",
+    )
+
+
+def _heuristic_evaluation(run: ScriptRunResult) -> Dict[str, Any]:
+    passed = bool(run.ok)
+    score = 0.75 if passed else 0.2
+    problems = []
+    if not passed:
+        data = run.data if isinstance(run.data, dict) else {}
+        diagnostics = data.get("_diagnostics") if isinstance(data, dict) else None
+        if isinstance(diagnostics, dict):
+            problems.append(str(diagnostics.get("error_type") or diagnostics.get("reason") or "failed"))
+        elif isinstance(data, dict) and data.get("reason"):
+            problems.append(str(data.get("reason")))
+        elif run.stderr:
+            problems.append(run.stderr.splitlines()[-1])
+        else:
+            problems.append("Run failed or returned empty data.")
+    return {
+        "passed": passed,
+        "score": score,
+        "missing": [] if passed else ["usable extracted data"],
+        "problems": problems,
+        "next_fix": "" if passed else "Repair the generated script using diagnostics and post-interaction snapshot evidence.",
+    }
+
+
+def _as_str_list(v):
+    if isinstance(v, list):
+        return [str(x) for x in v]
+    if isinstance(v, str) and v:
+        return [v]
+    return []
 
 
 def _coerce_plan(raw: Dict[str, Any], goal: str) -> ExtractionPlan:

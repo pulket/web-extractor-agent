@@ -20,17 +20,21 @@ from app.models import (
 )
 from app.services.agents import (
     CodeAgent,
+    EvaluationAgent,
+    InteractionPlannerAgent,
     ParallelDiscoveryAgent,
     PlanningAgent,
     PresenterAgent,
     RepairAgent,
     build_code_messages,
+    build_goal_memory,
     build_plan_messages,
     build_presenter_messages,
     detect_output_format,
     detect_page_intent,
 )
 from app.services.crawler import StructureAgent
+from app.services.interaction import BrowserActionExecutor
 from app.services.llm_client import DEFAULT_BASE_URLS, DEFAULT_MODELS, LLMClient, LLMConfig
 from app.services.script_runner import ExecutionAgent
 
@@ -216,6 +220,13 @@ async def _run_stream_events(request: RunRequest) -> AsyncIterator[str]:
         else:
             snapshot = await crawler.analyze(session_id, str(request.url), request.use_browser)
 
+        goal_memory = build_goal_memory(
+            request.extraction_goal,
+            snapshot,
+            output_format=requested_format,
+            max_pages=max_pages,
+        )
+        snapshot.goal_memory = goal_memory
         snapshots[session_id] = snapshot
 
         status(
@@ -281,15 +292,114 @@ async def _run_stream_events(request: RunRequest) -> AsyncIterator[str]:
         async for ev in drain():
             yield ev
 
+        # Stage 1.5: Goal memory + autonomous browser interaction
+        node(
+            "goal_memory",
+            "Goal Memory",
+            kind="memory",
+            detail=("interaction likely" if goal_memory.get("likely_needs_interaction") else "DOM/API likely"),
+            col=1,
+            parents=["crawl" if max_pages > 1 else "structure"],
+            status="done",
+        )
+        emit("goal_memory", goal_memory)
+
+        if request.autonomous and request.use_browser:
+            node("interaction_plan", "Interaction Planner", kind="reason", col=2, parents=["goal_memory"], status="active")
+            async for ev in drain():
+                yield ev
+
+            interaction_plan = await InteractionPlannerAgent(llm).plan(
+                snapshot,
+                request.extraction_goal,
+                goal_memory,
+                max_steps=min(max(1, request.max_interaction_steps), settings.max_interaction_steps),
+            )
+            emit("interaction_plan", interaction_plan.model_dump())
+            status(
+                "interaction_plan",
+                "done",
+                detail=(
+                    f"{len(interaction_plan.actions)} action(s)"
+                    if interaction_plan.needs_interaction
+                    else "no interaction needed"
+                ),
+            )
+
+            if interaction_plan.needs_interaction and interaction_plan.actions:
+                node("interaction", "Browser Interaction", kind="browser", col=3, parents=["interaction_plan"], status="active")
+                interaction_events: list[tuple[str, dict]] = []
+
+                def on_interaction(name, data):
+                    interaction_events.append((name, data))
+                    if name == "interaction_step":
+                        emit(
+                            "run_log",
+                            {
+                                "message": (
+                                    f"interaction step {data.get('step')}: "
+                                    f"{data.get('action')} -> {data.get('status')}"
+                                )
+                            },
+                        )
+
+                async for ev in drain():
+                    yield ev
+
+                post_snapshot = await BrowserActionExecutor(settings).run(
+                    session_id,
+                    str(request.url),
+                    request.extraction_goal,
+                    interaction_plan,
+                    max_steps=min(max(1, request.max_interaction_steps), settings.max_interaction_steps),
+                    on_event=on_interaction,
+                )
+                post_snapshot.goal_memory = {
+                    **goal_memory,
+                    "progress": goal_memory.get("progress", []) + ["Autonomous browser interaction completed."],
+                }
+                post_snapshot.crawled_pages = snapshot.crawled_pages
+                post_snapshot.notes = list(dict.fromkeys(snapshot.notes + post_snapshot.notes))
+                snapshot = post_snapshot
+                snapshots[session_id] = snapshot
+                done_steps = sum(1 for item in snapshot.interaction_trace if item.status == "done")
+                status(
+                    "interaction",
+                    "done" if done_steps else "error",
+                    detail=f"{done_steps}/{len(interaction_plan.actions)} steps completed",
+                )
+                emit(
+                    "snapshot",
+                    {
+                        "session_id": session_id,
+                        "final_url": snapshot.final_url,
+                        "title": snapshot.title,
+                        "links": len(snapshot.links),
+                        "forms": len(snapshot.forms),
+                        "network_calls": len(snapshot.network_calls),
+                        "apis": len(snapshot.discovered_apis),
+                        "technology_hints": snapshot.technology_hints,
+                        "crawled_pages": len(snapshot.crawled_pages),
+                        "interaction_steps": len(snapshot.interaction_trace),
+                    },
+                )
+            else:
+                node("interaction", "Browser Interaction", kind="browser", col=3, parents=["interaction_plan"], status="done", detail="skipped")
+        else:
+            emit("run_log", {"message": "Autonomous browser interaction disabled for this run."})
+
+        async for ev in drain():
+            yield ev
+
         # Stage 2: Parallel scouts
-        scout_parent = "crawl" if max_pages > 1 else "structure"
+        scout_parent = "interaction" if request.autonomous and request.use_browser else "goal_memory"
         for sid, label in [
             ("dom_agent", "DOM scout"),
             ("api_agent", "API scout"),
             ("schema_agent", "Schema scout"),
             ("risk_agent", "Risk scout"),
         ]:
-            node(sid, label, kind="scout", col=1, parents=[scout_parent], status="active")
+            node(sid, label, kind="scout", col=4, parents=[scout_parent], status="active")
         think("4 scouts running in parallel", "DOM, API, schema, and risk — concurrent inspection.")
         async for ev in drain():
             yield ev
@@ -313,7 +423,7 @@ async def _run_stream_events(request: RunRequest) -> AsyncIterator[str]:
             yield ev
 
         # Stage 3: Planner
-        node("planner", "Planner", kind="reason", col=2, parents=list(ParallelDiscoveryAgent.AGENT_IDS), status="active")
+        node("planner", "Planner", kind="reason", col=5, parents=list(ParallelDiscoveryAgent.AGENT_IDS), status="active")
         think("Planning extraction strategy", f"Synthesizing scout reports into a plan with {llm.label}.")
         async for ev in drain():
             yield ev
@@ -333,7 +443,7 @@ async def _run_stream_events(request: RunRequest) -> AsyncIterator[str]:
             yield ev
 
         # Stage 4: Code agent
-        node("code", "Code Agent", kind="reason", col=3, parents=["planner"], status="active")
+        node("code", "Code Agent", kind="reason", col=6, parents=["planner"], status="active")
         think("Writing custom Python extractor", "The code agent generates a one-off script tailored to this site.")
         async for ev in drain():
             yield ev
@@ -350,24 +460,53 @@ async def _run_stream_events(request: RunRequest) -> AsyncIterator[str]:
 
         # Stage 5: Execute
         run = None
+        evaluation = None
         if request.run_generated_code:
-            node("execute", "Execution", kind="exec", col=4, parents=["code"], status="active")
+            node("execute", "Execution", kind="exec", col=7, parents=["code"], status="active")
             think("Executing extractor locally", f"timeout={settings.script_timeout_seconds}s")
             async for ev in drain():
                 yield ev
             run = ExecutionAgent(settings).run(script.code, snapshot)
             emit("run", run.model_dump())
-            if not run.ok and llm.configured:
-                emit("run_log", {"message": "Initial script failed or extracted empty data. Starting one repair attempt."})
+
+            node("evaluate", "Evaluator", kind="reason", col=8, parents=["execute"], status="active")
+            evaluation = await EvaluationAgent(llm).evaluate(snapshot, request.extraction_goal, plan_result, run)
+            emit("evaluation", evaluation)
+
+            repair_attempts = 0
+            while (
+                not evaluation.get("passed")
+                and llm.configured
+                and repair_attempts < max(0, settings.script_repair_attempts)
+            ):
+                repair_attempts += 1
+                emit(
+                    "run_log",
+                    {
+                        "message": (
+                            f"Evaluator score={evaluation.get('score')}. "
+                            f"Repair attempt {repair_attempts}/{settings.script_repair_attempts}: "
+                            f"{evaluation.get('next_fix') or 'improve extraction'}"
+                        )
+                    },
+                )
                 repaired = await RepairAgent(llm).repair(snapshot, request.extraction_goal, plan_result, sub_agent_report, script, run)
-                if repaired:
-                    script = repaired
-                    emit("script", {**script.model_dump(), "repair_attempt": True})
-                    run = ExecutionAgent(settings).run(script.code, snapshot)
-                    emit("run", {**run.model_dump(), "repair_attempt": True})
-                else:
+                if not repaired:
                     emit("run_log", {"message": "Repair agent could not produce a valid repaired script."})
-            status("execute", "done" if run.ok else "error", detail=("ok" if run.ok else _run_failure_summary(run)))
+                    break
+                script = repaired
+                emit("script", {**script.model_dump(), "repair_attempt": repair_attempts})
+                run = ExecutionAgent(settings).run(script.code, snapshot)
+                emit("run", {**run.model_dump(), "repair_attempt": repair_attempts})
+                evaluation = await EvaluationAgent(llm).evaluate(snapshot, request.extraction_goal, plan_result, run)
+                emit("evaluation", {**evaluation, "repair_attempt": repair_attempts})
+
+            status("evaluate", "done" if evaluation.get("passed") else "error", detail=f"score={evaluation.get('score')}")
+            status(
+                "execute",
+                "done" if run.ok and evaluation.get("passed") else "error",
+                detail=("ok" if run.ok and evaluation.get("passed") else _run_failure_summary(run)),
+            )
             think(
                 "Execution finished",
                 f"ok={run.ok} · stdout={len(run.stdout)}B · stderr={len(run.stderr)}B",
@@ -381,7 +520,7 @@ async def _run_stream_events(request: RunRequest) -> AsyncIterator[str]:
             yield ev
 
         # Stage 6: Presenter
-        node("present", "Presenter", kind="reason", col=5, parents=["execute"] if run else ["code"], status="active")
+        node("present", "Presenter", kind="reason", col=9, parents=["evaluate"] if run else ["code"], status="active")
         think("Writing the final answer", "Summarizing the result in plain language.")
         async for ev in drain():
             yield ev

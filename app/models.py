@@ -32,6 +32,8 @@ class RunRequest(BaseModel):
     use_browser: bool = True
     run_generated_code: bool = True
     max_pages: int = 1
+    autonomous: bool = True
+    max_interaction_steps: int = 8
     output_format: str = "auto"
     provider: str = ""
     model: str = ""
@@ -61,6 +63,33 @@ class NetworkCall(BaseModel):
     response_sample: Optional[str] = None
 
 
+class InteractionStep(BaseModel):
+    action: str
+    selector: str = ""
+    role: str = ""
+    text: str = ""
+    value: str = ""
+    key: str = ""
+    wait_ms: int = 0
+    reason: str = ""
+
+
+class InteractionPlan(BaseModel):
+    needs_interaction: bool = False
+    confidence: float = 0.0
+    search_query: str = ""
+    expected_result: str = ""
+    actions: List[InteractionStep] = Field(default_factory=list)
+    reason: str = ""
+
+
+class InteractionTrace(BaseModel):
+    step: int
+    action: str
+    status: str
+    detail: str = ""
+
+
 class CrawledPage(BaseModel):
     url: str
     title: str = ""
@@ -85,6 +114,9 @@ class SiteSnapshot(BaseModel):
     technology_hints: List[str] = Field(default_factory=list)
     notes: List[str] = Field(default_factory=list)
     crawled_pages: List[CrawledPage] = Field(default_factory=list)
+    goal_memory: Dict[str, Any] = Field(default_factory=dict)
+    interaction_plan: Optional[InteractionPlan] = None
+    interaction_trace: List[InteractionTrace] = Field(default_factory=list)
 
 
 class ExtractionPlan(BaseModel):

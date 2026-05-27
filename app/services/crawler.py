@@ -128,10 +128,12 @@ class StructureAgent:
         network_calls: List[NetworkCall] = []
         async with async_playwright() as p:
             browser = await p.chromium.launch(headless=True)
-            page = await browser.new_page(
+            context = await browser.new_context(
                 user_agent="OpenExtractorAgent/0.2 (+local research tool)",
                 viewport={"width": 1366, "height": 900},
+                service_workers="block",
             )
+            page = await context.new_page()
 
             async def on_response(response):
                 request = response.request
