@@ -10,7 +10,7 @@
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="/static/styles.css?v=frontpage-20260527" />
+    <link rel="stylesheet" href="/static/styles.css?v=token-stop-20260527" />
   </head>
   <body>
     <header class="topbar">
@@ -120,10 +120,18 @@
                 <span>Interact with search/filter UI</span>
               </label>
             </div>
-            <button id="submit" type="submit" class="primary">
-              <span>Extract data</span>
-              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            </button>
+            <div class="run-controls">
+              <div class="token-meter" id="token-meter" hidden>
+                <span class="meter-label">Tokens</span>
+                <span class="meter-value" id="token-total">0</span>
+                <span class="meter-breakdown" id="token-breakdown">0 in / 0 out</span>
+              </div>
+              <button id="stop-run" type="button" class="secondary danger" hidden>Stop</button>
+              <button id="submit" type="submit" class="primary">
+                <span>Extract data</span>
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+            </div>
           </div>
         </form>
       </section>
@@ -193,6 +201,6 @@
       </details>
     </main>
 
-    <script src="/static/app.js?v=frontpage-20260527"></script>
+    <script src="/static/app.js?v=token-stop-20260527"></script>
   </body>
 </html>

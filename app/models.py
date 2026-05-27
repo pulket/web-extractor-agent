@@ -27,6 +27,7 @@ class ExtractRequest(BaseModel):
 
 
 class RunRequest(BaseModel):
+    run_id: str = ""
     url: HttpUrl
     extraction_goal: str = Field(min_length=3)
     use_browser: bool = True

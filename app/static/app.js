@@ -5,6 +5,7 @@ const $ = (sel) => document.querySelector(sel);
 
 const form = $("#extractor-form");
 const submit = $("#submit");
+const stopRun = $("#stop-run");
 const statusEl = $("#status");
 const answerEl = $("#answer");
 const answerCard = $("#answer-card");
@@ -21,6 +22,9 @@ const outputCard = $("#output-card");
 const outputBody = $("#output-body");
 const outputSub = $("#output-sub");
 const outputActions = $("#output-actions");
+const tokenMeter = $("#token-meter");
+const tokenTotal = $("#token-total");
+const tokenBreakdown = $("#token-breakdown");
 
 const providerSel = $("#provider");
 const modelInput = $("#model");
@@ -29,6 +33,7 @@ const baseUrlInput = $("#base-url");
 const baseUrlField = $("#base-url-field");
 
 const SVG_NS = "http://www.w3.org/2000/svg";
+let currentRun = null;
 
 // ---------------- Persistence ----------------
 const LS_KEY = "extractor.config.v1";
@@ -361,6 +366,22 @@ function addDownloadButton(label, onClick) {
   outputActions.appendChild(btn);
 }
 
+// ---------------- Token meter ----------------
+function resetTokenMeter() {
+  tokenMeter.hidden = true;
+  tokenTotal.textContent = "0";
+  tokenBreakdown.textContent = "0 in / 0 out";
+}
+
+function renderTokenUsage(data) {
+  tokenMeter.hidden = false;
+  const prompt = data.prompt_tokens || 0;
+  const completion = data.completion_tokens || 0;
+  const total = data.total_tokens || prompt + completion;
+  tokenTotal.textContent = total.toLocaleString();
+  tokenBreakdown.textContent = `${prompt.toLocaleString()} in / ${completion.toLocaleString()} out${data.estimated ? " · est." : ""}`;
+}
+
 // ---------------- Stream events ----------------
 function handleStreamEvent({ event, data }) {
   switch (event) {
@@ -411,6 +432,9 @@ function handleStreamEvent({ event, data }) {
       appendTrace(`[run] ok=${data.ok}`);
       if (data.stderr) appendTrace(`[stderr] ${data.stderr}`);
       break;
+    case "token_usage":
+      renderTokenUsage(data);
+      break;
     case "output":
       renderOutput(data.data, data.format);
       break;
@@ -436,6 +460,10 @@ function handleStreamEvent({ event, data }) {
       appendTrace(`[error] ${data.message}`);
       flowSub.textContent = `Error: ${data.message}`;
       break;
+    case "cancelled":
+      appendTrace(`[cancelled] ${data.message || "Run stopped."}`);
+      flowSub.textContent = "Stopped.";
+      break;
     case "done":
       appendTrace("[done] Run complete.");
       flowSub.textContent = "Run complete.";
@@ -443,11 +471,12 @@ function handleStreamEvent({ event, data }) {
   }
 }
 
-async function streamRun(body) {
+async function streamRun(body, signal) {
   const response = await fetch("/api/run/stream", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    signal,
   });
   if (!response.ok || !response.body) {
     const text = await response.text();
@@ -473,11 +502,28 @@ async function streamRun(body) {
   }
 }
 
+async function requestStop() {
+  if (!currentRun) return;
+  const { runId, controller } = currentRun;
+  stopRun.disabled = true;
+  stopRun.textContent = "Stopping…";
+  appendTrace("[stop] Stop requested.");
+  try {
+    await fetch(`/api/run/${encodeURIComponent(runId)}/cancel`, { method: "POST" });
+  } catch {}
+  controller.abort();
+}
+
+stopRun.addEventListener("click", requestStop);
+
 // ---------------- Form ----------------
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   saveConfig();
   submit.disabled = true;
+  stopRun.hidden = false;
+  stopRun.disabled = false;
+  stopRun.textContent = "Stop";
   submit.querySelector("span").textContent = "Working…";
 
   // Reset UI
@@ -494,8 +540,14 @@ form.addEventListener("submit", async (event) => {
   agentsEl.textContent = "{}";
   traceEl.textContent = "";
   flowSub.textContent = "Building flow…";
+  resetTokenMeter();
+
+  const runId = crypto?.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const controller = new AbortController();
+  currentRun = { runId, controller };
 
   const body = {
+    run_id: runId,
     url: $("#url").value.trim(),
     extraction_goal: $("#goal").value.trim(),
     max_pages: Math.max(1, parseInt($("#max-pages").value, 10) || 1),
@@ -510,12 +562,21 @@ form.addEventListener("submit", async (event) => {
   };
 
   try {
-    await streamRun(body);
+    await streamRun(body, controller.signal);
   } catch (error) {
-    appendTrace(`[error] ${error.message}`);
-    flowSub.textContent = `Error: ${error.message}`;
+    if (error.name === "AbortError") {
+      appendTrace("[cancelled] Browser stream aborted.");
+      flowSub.textContent = "Stopped.";
+    } else {
+      appendTrace(`[error] ${error.message}`);
+      flowSub.textContent = `Error: ${error.message}`;
+    }
   } finally {
+    currentRun = null;
     submit.disabled = false;
+    stopRun.hidden = true;
+    stopRun.disabled = false;
+    stopRun.textContent = "Stop";
     submit.querySelector("span").textContent = "Extract data";
   }
 });
@@ -531,4 +592,5 @@ function escapeHtml(s) {
 loadConfig();
 updateBaseUrlVisibility();
 updateParallelCounter();
+resetTokenMeter();
 refreshHealth();

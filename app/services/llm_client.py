@@ -14,9 +14,10 @@ Designed to be robust with weak models:
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass
-from typing import Any, AsyncIterator, Dict, List, Optional
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional
 
 import httpx
 
@@ -80,6 +81,7 @@ class LLMClient:
     def __init__(self, config: LLMConfig, *, timeout: int = 90):
         self.config = config
         self.timeout = timeout
+        self.usage_callback: Optional[Callable[[Dict[str, Any]], None]] = None
 
     # ---------- public ----------
 
@@ -101,12 +103,17 @@ class LLMClient:
         *,
         temperature: float = 0.2,
         max_tokens: int = 1200,
+        agent: str = "llm",
     ) -> str:
         if not self.configured:
             raise RuntimeError("LLM is not configured (missing API key).")
+        self._emit_estimated_usage(agent, "prompt", _estimate_message_tokens(messages))
         if self.config.provider == "anthropic":
-            return await self._anthropic_text(messages, temperature, max_tokens)
-        return await self._openai_text(messages, temperature, max_tokens, json_mode=False)
+            text = await self._anthropic_text(messages, temperature, max_tokens)
+        else:
+            text = await self._openai_text(messages, temperature, max_tokens, json_mode=False)
+        self._emit_estimated_usage(agent, "completion", _estimate_text_tokens(text))
+        return text
 
     async def chat_json(
         self,
@@ -114,13 +121,16 @@ class LLMClient:
         *,
         temperature: float = 0.1,
         max_tokens: int = 3500,
+        agent: str = "llm",
     ) -> Dict[str, Any]:
         """Return JSON. Robust: tries json_object → repairs → retries with stricter system msg."""
         if not self.configured:
             raise RuntimeError("LLM is not configured (missing API key).")
 
         # First attempt — try native JSON mode when applicable
+        self._emit_estimated_usage(agent, "prompt", _estimate_message_tokens(messages))
         raw = await self._chat_for_json(messages, temperature, max_tokens)
+        self._emit_estimated_usage(agent, "completion", _estimate_text_tokens(raw))
         parsed = _try_parse_json(raw)
         if parsed is not None:
             return parsed
@@ -135,7 +145,9 @@ class LLMClient:
                 ),
             }
         ]
+        self._emit_estimated_usage(agent, "prompt", _estimate_message_tokens(stricter))
         raw2 = await self._chat_for_json(stricter, max(0.0, temperature - 0.05), max_tokens)
+        self._emit_estimated_usage(agent, "completion", _estimate_text_tokens(raw2))
         parsed2 = _try_parse_json(raw2)
         if parsed2 is not None:
             return parsed2
@@ -149,11 +161,14 @@ class LLMClient:
         temperature: float = 0.2,
         max_tokens: int = 2000,
         response_format: Optional[Dict[str, str]] = None,
+        agent: str = "llm",
     ) -> AsyncIterator[str]:
         if not self.configured:
             raise RuntimeError("LLM is not configured (missing API key).")
+        self._emit_estimated_usage(agent, "prompt", _estimate_message_tokens(messages))
         if self.config.provider == "anthropic":
             async for chunk in self._anthropic_stream(messages, temperature, max_tokens):
+                self._emit_estimated_usage(agent, "completion", _estimate_text_tokens(chunk))
                 yield chunk
             return
 
@@ -189,7 +204,25 @@ class LLMClient:
                     delta = choices[0].get("delta") or {}
                     content = delta.get("content")
                     if content:
+                        self._emit_estimated_usage(agent, "completion", _estimate_text_tokens(content))
                         yield content
+
+    def _emit_estimated_usage(self, agent: str, phase: str, tokens: int) -> None:
+        if not self.usage_callback or tokens <= 0:
+            return
+        try:
+            self.usage_callback(
+                {
+                    "agent": agent,
+                    "phase": phase,
+                    "tokens": tokens,
+                    "estimated": True,
+                    "provider": self.config.provider,
+                    "model": self.config.model,
+                }
+            )
+        except Exception:
+            pass
 
     # ---------- internal ----------
 
@@ -372,3 +405,20 @@ def _split_anthropic_messages(messages: List[Dict[str, str]]):
     if not msgs:
         msgs = [{"role": "user", "content": ""}]
     return "\n\n".join(p for p in system_parts if p), msgs
+
+
+def _estimate_text_tokens(text: str) -> int:
+    if not text:
+        return 0
+    # Cheap cross-provider approximation. English/code tends to sit around
+    # 3-5 chars per token; use 4 so the UI updates without tokenizer deps.
+    return max(1, math.ceil(len(text) / 4))
+
+
+def _estimate_message_tokens(messages: List[Dict[str, str]]) -> int:
+    total = 0
+    for msg in messages:
+        total += 4
+        total += _estimate_text_tokens(str(msg.get("role", "")))
+        total += _estimate_text_tokens(str(msg.get("content", "")))
+    return total

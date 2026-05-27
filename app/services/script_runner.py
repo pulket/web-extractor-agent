@@ -2,8 +2,9 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from app.config import Settings
 from app.models import ScriptRunResult, SiteSnapshot
@@ -13,7 +14,7 @@ class ExecutionAgent:
     def __init__(self, settings: Settings):
         self.settings = settings
 
-    def run(self, code: str, snapshot: SiteSnapshot) -> ScriptRunResult:
+    def run(self, code: str, snapshot: SiteSnapshot, *, is_cancelled: Optional[Callable[[], bool]] = None) -> ScriptRunResult:
         with tempfile.TemporaryDirectory(prefix="open-extractor-") as temp_name:
             temp_dir = Path(temp_name)
             snapshot_path = temp_dir / "snapshot.json"
@@ -23,19 +24,60 @@ class ExecutionAgent:
             snapshot_path.write_text(snapshot.model_dump_json(indent=2), encoding="utf-8")
             script_path.write_text(code, encoding="utf-8")
 
-            try:
-                process = subprocess.run(
-                    [sys.executable, str(script_path), str(snapshot_path), str(output_path)],
-                    cwd=temp_dir,
-                    capture_output=True,
-                    text=True,
-                    timeout=self.settings.script_timeout_seconds,
-                )
-            except subprocess.TimeoutExpired as exc:
+            if is_cancelled and is_cancelled():
                 return ScriptRunResult(
                     ok=False,
-                    stdout=(exc.stdout or "")[-5000:] if isinstance(exc.stdout, str) else "",
-                    stderr=(exc.stderr or "")[-5000:] if isinstance(exc.stderr, str) else "",
+                    stdout="",
+                    stderr="",
+                    data={
+                        "error": "run_cancelled",
+                        "reason": "Run was cancelled before script execution.",
+                    },
+                )
+
+            process = subprocess.Popen(
+                [sys.executable, str(script_path), str(snapshot_path), str(output_path)],
+                cwd=temp_dir,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            started = time.monotonic()
+            stdout = ""
+            stderr = ""
+            try:
+                while True:
+                    if is_cancelled and is_cancelled():
+                        process.terminate()
+                        try:
+                            stdout, stderr = process.communicate(timeout=2)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            stdout, stderr = process.communicate()
+                        return ScriptRunResult(
+                            ok=False,
+                            stdout=(stdout or "")[-5000:],
+                            stderr=(stderr or "")[-5000:],
+                            data={
+                                "error": "run_cancelled",
+                                "reason": "Run was stopped by the user.",
+                            },
+                        )
+                    remaining = self.settings.script_timeout_seconds - (time.monotonic() - started)
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(process.args, self.settings.script_timeout_seconds)
+                    try:
+                        stdout, stderr = process.communicate(timeout=min(0.25, remaining))
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
+            except subprocess.TimeoutExpired as exc:
+                process.kill()
+                stdout, stderr = process.communicate()
+                return ScriptRunResult(
+                    ok=False,
+                    stdout=(stdout or getattr(exc, "stdout", "") or "")[-5000:] if isinstance((stdout or getattr(exc, "stdout", "")), str) else "",
+                    stderr=(stderr or getattr(exc, "stderr", "") or "")[-5000:] if isinstance((stderr or getattr(exc, "stderr", "")), str) else "",
                     data={
                         "error": "script_timeout",
                         "reason": f"Generated script exceeded {self.settings.script_timeout_seconds}s timeout.",
@@ -56,7 +98,7 @@ class ExecutionAgent:
                         "raw_output_file": output_text[:10000],
                     }
 
-            diagnostics = _diagnose_run(process.returncode, process.stdout, process.stderr, data, output_path.exists())
+            diagnostics = _diagnose_run(process.returncode or 0, stdout, stderr, data, output_path.exists())
             if diagnostics and isinstance(data, dict):
                 data.setdefault("_diagnostics", diagnostics)
             elif diagnostics:
@@ -64,8 +106,8 @@ class ExecutionAgent:
 
             return ScriptRunResult(
                 ok=process.returncode == 0 and not _is_empty_extraction(data),
-                stdout=process.stdout[-5000:],
-                stderr=process.stderr[-5000:],
+                stdout=(stdout or "")[-5000:],
+                stderr=(stderr or "")[-5000:],
                 data=data,
             )
 

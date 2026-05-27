@@ -53,6 +53,7 @@ STATIC_DIR = PROJECT_DIR / "app" / "static"
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 snapshots: Dict[str, SiteSnapshot] = {}
+cancelled_runs: set[str] = set()
 
 
 def _llm_from_request(req_override: Optional[Dict[str, Any]] = None) -> LLMClient:
@@ -135,8 +136,59 @@ async def run_stream(request: RunRequest):
     return StreamingResponse(_run_stream_events(request), media_type="application/x-ndjson")
 
 
+@app.post("/api/run/{run_id}/cancel")
+def cancel_run(run_id: str):
+    cancelled_runs.add(run_id)
+    return {"ok": True, "run_id": run_id, "status": "cancel_requested"}
+
+
 def _event(event: str, data: Any) -> str:
     return json.dumps({"event": event, "data": data}, ensure_ascii=False) + "\n"
+
+
+class RunCancelled(Exception):
+    pass
+
+
+class TokenMeter:
+    def __init__(self, provider: str, model: str):
+        self.provider = provider
+        self.model = model
+        self.by_agent: Dict[str, Dict[str, Any]] = {}
+
+    def record(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        agent = str(payload.get("agent") or "llm")
+        phase = str(payload.get("phase") or "")
+        tokens = max(0, int(payload.get("tokens") or 0))
+        bucket = self.by_agent.setdefault(
+            agent,
+            {
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "total_tokens": 0,
+                "estimated": bool(payload.get("estimated", True)),
+            },
+        )
+        if phase == "prompt":
+            bucket["prompt_tokens"] += tokens
+        elif phase == "completion":
+            bucket["completion_tokens"] += tokens
+        bucket["total_tokens"] = bucket["prompt_tokens"] + bucket["completion_tokens"]
+        bucket["estimated"] = bool(bucket.get("estimated", True) or payload.get("estimated", True))
+        return self.snapshot()
+
+    def snapshot(self) -> Dict[str, Any]:
+        prompt = sum(int(v.get("prompt_tokens") or 0) for v in self.by_agent.values())
+        completion = sum(int(v.get("completion_tokens") or 0) for v in self.by_agent.values())
+        return {
+            "provider": self.provider,
+            "model": self.model,
+            "prompt_tokens": prompt,
+            "completion_tokens": completion,
+            "total_tokens": prompt + completion,
+            "estimated": True,
+            "by_agent": self.by_agent,
+        }
 
 
 async def _run_stream_events(request: RunRequest) -> AsyncIterator[str]:
@@ -147,7 +199,8 @@ async def _run_stream_events(request: RunRequest) -> AsyncIterator[str]:
         "base_url": request.base_url,
     }
     llm = _llm_from_request(override)
-    session_id = str(uuid.uuid4())
+    session_id = (request.run_id or "").strip() or str(uuid.uuid4())
+    cancelled_runs.discard(session_id)
 
     requested_format = (
         request.output_format if request.output_format and request.output_format != "auto" else detect_output_format(request.extraction_goal)
@@ -157,9 +210,22 @@ async def _run_stream_events(request: RunRequest) -> AsyncIterator[str]:
 
     # ---------- helpers ----------
     events_buffer: list[str] = []
+    token_meter = TokenMeter(llm.config.provider, llm.config.model)
 
     def emit(name: str, payload: Any):
         events_buffer.append(_event(name, payload))
+
+    def on_llm_usage(payload: Dict[str, Any]):
+        emit("token_usage", token_meter.record(payload))
+
+    llm.usage_callback = on_llm_usage
+
+    def is_cancelled() -> bool:
+        return session_id in cancelled_runs
+
+    def check_cancelled():
+        if is_cancelled():
+            raise RunCancelled()
 
     def think(title: str, detail: str = "", kind: str = "info"):
         # The user-facing UI no longer narrates agent reasoning. Kept as a no-op
@@ -191,6 +257,8 @@ async def _run_stream_events(request: RunRequest) -> AsyncIterator[str]:
 
     # ---------- run ----------
     try:
+        emit("run_started", {"run_id": session_id})
+        emit("token_usage", token_meter.snapshot())
         # Header thought
         think(
             f"Run starting with {llm.config.provider}:{llm.config.model}",
@@ -202,6 +270,7 @@ async def _run_stream_events(request: RunRequest) -> AsyncIterator[str]:
         think("Loading the page", f"Fetching {request.url} with {'browser' if request.use_browser else 'http'} renderer.")
         async for ev in drain():
             yield ev
+        check_cancelled()
 
         crawler = StructureAgent(settings)
         crawl_events: list[tuple[str, dict]] = []
@@ -291,6 +360,7 @@ async def _run_stream_events(request: RunRequest) -> AsyncIterator[str]:
             status("crawl", "done", detail=f"{ok_count}/{page_count} ok")
         async for ev in drain():
             yield ev
+        check_cancelled()
 
         # Stage 1.5: Goal memory + autonomous browser interaction
         node(
@@ -308,6 +378,7 @@ async def _run_stream_events(request: RunRequest) -> AsyncIterator[str]:
             node("interaction_plan", "Interaction Planner", kind="reason", col=2, parents=["goal_memory"], status="active")
             async for ev in drain():
                 yield ev
+            check_cancelled()
 
             interaction_plan = await InteractionPlannerAgent(llm).plan(
                 snapshot,
@@ -345,6 +416,7 @@ async def _run_stream_events(request: RunRequest) -> AsyncIterator[str]:
 
                 async for ev in drain():
                     yield ev
+                check_cancelled()
 
                 post_snapshot = await BrowserActionExecutor(settings).run(
                     session_id,
@@ -390,6 +462,7 @@ async def _run_stream_events(request: RunRequest) -> AsyncIterator[str]:
 
         async for ev in drain():
             yield ev
+        check_cancelled()
 
         # Stage 2: Parallel scouts
         scout_parent = "interaction" if request.autonomous and request.use_browser else "goal_memory"
@@ -403,6 +476,7 @@ async def _run_stream_events(request: RunRequest) -> AsyncIterator[str]:
         think("4 scouts running in parallel", "DOM, API, schema, and risk — concurrent inspection.")
         async for ev in drain():
             yield ev
+        check_cancelled()
 
         scout_events: list[tuple[str, dict]] = []
 
@@ -410,6 +484,7 @@ async def _run_stream_events(request: RunRequest) -> AsyncIterator[str]:
             scout_events.append((name, data))
 
         sub_agent_report = await ParallelDiscoveryAgent().run(snapshot, request.extraction_goal, on_event=on_scout)
+        check_cancelled()
         for name, data in scout_events:
             sid = data.get("id")
             if name == "scout_done":
@@ -421,6 +496,7 @@ async def _run_stream_events(request: RunRequest) -> AsyncIterator[str]:
         emit("sub_agents", sub_agent_report)
         async for ev in drain():
             yield ev
+        check_cancelled()
 
         # Stage 3: Planner
         node("planner", "Planner", kind="reason", col=5, parents=list(ParallelDiscoveryAgent.AGENT_IDS), status="active")
@@ -428,9 +504,11 @@ async def _run_stream_events(request: RunRequest) -> AsyncIterator[str]:
         async for ev in drain():
             yield ev
 
-        plan_result = await _stream_plan(llm, snapshot, request.extraction_goal, sub_agent_report, events_buffer)
+        plan_result = await _stream_plan(llm, snapshot, request.extraction_goal, sub_agent_report, events_buffer, is_cancelled)
+        check_cancelled()
         if not plan_result:
             plan_result = await PlanningAgent(llm).plan(snapshot, request.extraction_goal, sub_agent_report)
+        check_cancelled()
 
         emit("plan", plan_result.model_dump())
         status("planner", "done", detail=f"format={plan_result.output_format} · {len(plan_result.steps)} steps")
@@ -441,6 +519,7 @@ async def _run_stream_events(request: RunRequest) -> AsyncIterator[str]:
         )
         async for ev in drain():
             yield ev
+        check_cancelled()
 
         # Stage 4: Code agent
         node("code", "Code Agent", kind="reason", col=6, parents=["planner"], status="active")
@@ -448,15 +527,18 @@ async def _run_stream_events(request: RunRequest) -> AsyncIterator[str]:
         async for ev in drain():
             yield ev
 
-        script = await _stream_code(llm, snapshot, request.extraction_goal, plan_result, sub_agent_report, events_buffer)
+        script = await _stream_code(llm, snapshot, request.extraction_goal, plan_result, sub_agent_report, events_buffer, is_cancelled)
+        check_cancelled()
         if not script:
             script = await CodeAgent(llm).generate(snapshot, request.extraction_goal, plan_result, sub_agent_report)
+        check_cancelled()
 
         emit("script", script.model_dump())
         status("code", "done", detail=f"{len(script.code.splitlines())} lines")
         think("Script ready", script.explanation[:160] if script.explanation else f"{len(script.code.splitlines())} lines", kind="result")
         async for ev in drain():
             yield ev
+        check_cancelled()
 
         # Stage 5: Execute
         run = None
@@ -466,12 +548,15 @@ async def _run_stream_events(request: RunRequest) -> AsyncIterator[str]:
             think("Executing extractor locally", f"timeout={settings.script_timeout_seconds}s")
             async for ev in drain():
                 yield ev
-            run = ExecutionAgent(settings).run(script.code, snapshot)
+            check_cancelled()
+            run = ExecutionAgent(settings).run(script.code, snapshot, is_cancelled=is_cancelled)
             emit("run", run.model_dump())
+            check_cancelled()
 
             node("evaluate", "Evaluator", kind="reason", col=8, parents=["execute"], status="active")
             evaluation = await EvaluationAgent(llm).evaluate(snapshot, request.extraction_goal, plan_result, run)
             emit("evaluation", evaluation)
+            check_cancelled()
 
             repair_attempts = 0
             while (
@@ -491,15 +576,18 @@ async def _run_stream_events(request: RunRequest) -> AsyncIterator[str]:
                     },
                 )
                 repaired = await RepairAgent(llm).repair(snapshot, request.extraction_goal, plan_result, sub_agent_report, script, run)
+                check_cancelled()
                 if not repaired:
                     emit("run_log", {"message": "Repair agent could not produce a valid repaired script."})
                     break
                 script = repaired
                 emit("script", {**script.model_dump(), "repair_attempt": repair_attempts})
-                run = ExecutionAgent(settings).run(script.code, snapshot)
+                run = ExecutionAgent(settings).run(script.code, snapshot, is_cancelled=is_cancelled)
                 emit("run", {**run.model_dump(), "repair_attempt": repair_attempts})
+                check_cancelled()
                 evaluation = await EvaluationAgent(llm).evaluate(snapshot, request.extraction_goal, plan_result, run)
                 emit("evaluation", {**evaluation, "repair_attempt": repair_attempts})
+                check_cancelled()
 
             status("evaluate", "done" if evaluation.get("passed") else "error", detail=f"score={evaluation.get('score')}")
             status(
@@ -518,6 +606,7 @@ async def _run_stream_events(request: RunRequest) -> AsyncIterator[str]:
             think("Execution skipped", "Code generated but not executed.", kind="warn")
         async for ev in drain():
             yield ev
+        check_cancelled()
 
         # Stage 6: Presenter
         node("present", "Presenter", kind="reason", col=9, parents=["evaluate"] if run else ["code"], status="active")
@@ -533,7 +622,9 @@ async def _run_stream_events(request: RunRequest) -> AsyncIterator[str]:
                     build_presenter_messages(snapshot, request.extraction_goal, plan_result, run),
                     temperature=0.2,
                     max_tokens=1200,
+                    agent="present",
                 ):
+                    check_cancelled()
                     chunks.append(chunk)
                     emit("answer_chunk", {"text": chunk})
                     async for ev in drain():
@@ -557,10 +648,18 @@ async def _run_stream_events(request: RunRequest) -> AsyncIterator[str]:
         async for ev in drain():
             yield ev
 
+    except RunCancelled:
+        emit("cancelled", {"run_id": session_id, "message": "Run stopped by user."})
+        emit("done", {"ok": False, "cancelled": True})
+        async for ev in drain():
+            yield ev
     except Exception as exc:
         emit("error", {"message": f"{type(exc).__name__}: {exc}"})
         async for ev in drain():
             yield ev
+    finally:
+        cancelled_runs.discard(session_id)
+        llm.usage_callback = None
 
 
 def _run_failure_summary(run) -> str:
@@ -581,18 +680,23 @@ async def _stream_plan(
     goal: str,
     sub_agent_report: Dict[str, Any],
     events_buffer: list[str],
+    is_cancelled=None,
 ) -> Optional[ExtractionPlan]:
     if not llm.configured:
         return None
     try:
         chunks: list[str] = []
         events_buffer.append(_event("llm_start", {"agent": "planner", "message": f"Planner streaming via {llm.label}."}))
+        messages = build_plan_messages(snapshot, goal, sub_agent_report)
         async for chunk in llm.stream_chat_content(
-            build_plan_messages(snapshot, goal, sub_agent_report),
+            messages,
             temperature=0.1,
             max_tokens=1800,
             response_format={"type": "json_object"},
+            agent="planner",
         ):
+            if is_cancelled and is_cancelled():
+                return None
             chunks.append(chunk)
             events_buffer.append(_event("llm_chunk", {"agent": "planner", "text": chunk}))
         raw_text = "".join(chunks)
@@ -616,18 +720,23 @@ async def _stream_code(
     plan_result: ExtractionPlan,
     sub_agent_report: Dict[str, Any],
     events_buffer: list[str],
+    is_cancelled=None,
 ) -> Optional[GeneratedScript]:
     if not llm.configured:
         return None
     try:
         chunks: list[str] = []
         events_buffer.append(_event("llm_start", {"agent": "code", "message": f"Code agent streaming via {llm.label}."}))
+        messages = build_code_messages(snapshot, goal, plan_result, sub_agent_report)
         async for chunk in llm.stream_chat_content(
-            build_code_messages(snapshot, goal, plan_result, sub_agent_report),
+            messages,
             temperature=0.1,
             max_tokens=5000,
             response_format={"type": "json_object"},
+            agent="code",
         ):
+            if is_cancelled and is_cancelled():
+                return None
             chunks.append(chunk)
             events_buffer.append(_event("llm_chunk", {"agent": "code", "text": chunk}))
         raw_text = "".join(chunks)

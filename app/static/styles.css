@@ -271,6 +271,54 @@ textarea {
   flex-wrap: wrap;
 }
 
+.run-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.token-meter {
+  min-width: 184px;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 8px;
+  row-gap: 1px;
+  align-items: baseline;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: #fffdf8;
+}
+
+.token-meter[hidden] {
+  display: none;
+}
+
+.meter-label {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.meter-value {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 17px;
+  font-weight: 600;
+  text-align: right;
+  color: var(--ink);
+}
+
+.meter-breakdown {
+  grid-column: 1 / -1;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 11px;
+  color: var(--muted);
+}
+
 .toggles {
   display: flex;
   gap: 18px;
@@ -312,6 +360,37 @@ button.primary {
 button.primary:hover { background: #000; }
 button.primary:disabled { background: var(--muted); cursor: progress; }
 button.primary svg { width: 16px; height: 16px; }
+
+button.secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  font: inherit;
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--ink);
+  background: transparent;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  padding: 10px 16px;
+  cursor: pointer;
+}
+
+button.secondary:hover {
+  border-color: var(--ink);
+}
+
+button.secondary.danger {
+  color: var(--accent-ink);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+button.secondary:disabled {
+  cursor: progress;
+  opacity: 0.68;
+}
 
 .stage {
   display: grid;

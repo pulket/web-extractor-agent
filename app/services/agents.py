@@ -466,7 +466,11 @@ class InteractionPlannerAgent:
         if not self.llm.configured:
             return _fallback_interaction_plan(snapshot, goal, goal_memory, max_steps=max_steps)
         try:
-            raw = await self.llm.chat_json(build_interaction_messages(snapshot, goal, goal_memory, max_steps), max_tokens=1800)
+            raw = await self.llm.chat_json(
+                build_interaction_messages(snapshot, goal, goal_memory, max_steps),
+                max_tokens=1800,
+                agent="interaction",
+            )
             return _coerce_interaction_plan(raw, goal, max_steps=max_steps)
         except Exception as exc:
             plan = _fallback_interaction_plan(snapshot, goal, goal_memory, max_steps=max_steps)
@@ -489,7 +493,7 @@ class EvaluationAgent:
         if not self.llm.configured:
             return fallback
         try:
-            raw = await self.llm.chat_json(build_evaluation_messages(snapshot, goal, plan, run), max_tokens=900)
+            raw = await self.llm.chat_json(build_evaluation_messages(snapshot, goal, plan, run), max_tokens=900, agent="evaluate")
             return {
                 "passed": bool(raw.get("passed")),
                 "score": float(raw.get("score") or 0),
@@ -527,7 +531,7 @@ class PlanningAgent:
             return _fallback_plan(snapshot, goal, "LLM is not configured.")
 
         try:
-            raw = await self.llm.chat_json(build_plan_messages(snapshot, goal, sub_agent_report), max_tokens=1800)
+            raw = await self.llm.chat_json(build_plan_messages(snapshot, goal, sub_agent_report), max_tokens=1800, agent="planner")
             return _coerce_plan(raw, goal)
         except Exception as exc:
             return _fallback_plan(snapshot, goal, f"Planner LLM failed: {type(exc).__name__}: {exc}")
@@ -552,7 +556,7 @@ class CodeAgent:
             )
 
         try:
-            raw = await self.llm.chat_json(build_code_messages(snapshot, goal, plan, sub_agent_report), max_tokens=5000)
+            raw = await self.llm.chat_json(build_code_messages(snapshot, goal, plan, sub_agent_report), max_tokens=5000, agent="code")
             code = str(raw.get("code", "")).strip()
             if not code:
                 raise ValueError("Generated script was empty.")
@@ -585,7 +589,7 @@ class RepairAgent:
             return None
         try:
             messages = build_repair_messages(snapshot, goal, plan, sub_agent_report, script, run)
-            raw = await self.llm.chat_json(messages, max_tokens=5000)
+            raw = await self.llm.chat_json(messages, max_tokens=5000, agent="repair")
             code = str(raw.get("code", "")).strip()
             if not code:
                 return None
@@ -612,7 +616,7 @@ class PresenterAgent:
         if not self.llm.configured:
             return _fallback_answer(snapshot, goal, run)
         try:
-            return await self.llm.chat_text(build_presenter_messages(snapshot, goal, plan, run), max_tokens=1200)
+            return await self.llm.chat_text(build_presenter_messages(snapshot, goal, plan, run), max_tokens=1200, agent="present")
         except Exception:
             return _fallback_answer(snapshot, goal, run)
 
